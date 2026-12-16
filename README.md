@@ -61,6 +61,7 @@ On the `llmstxt` plugin, unless `mkdocs.yml` already sets it:
 - **`.html.md` copies.** Each markdown page is also written at its HTML URL plus `.md` (`install.html.md` next to `install.md`, `foo/index.html.md` with directory URLs), with the same content. llms.txt and the alternate link keep pointing to the `.md` files. `html_md: false` turns it off.
 - **Descriptions.** Each entry of `llms.txt` gets `: <description>` unless it has one: the `description` in the page's front matter, or else the first sentence of the first paragraph that is directly in the page (not in an admonition, tab, table or list), cut at 200 characters with `…`. On a site that fills `description` with a plugin (such as meta-descriptions), that text is used, capped but not cut to one sentence. Space before punctuation left by inline links is tidied and HTML escapes in front matter are decoded. Descriptions under 15 characters, and any description shared by 3 or more pages (front matter included), are left out. `descriptions: false` turns it off.
 - **Optional section.** With sections taken from `nav`, the sections named in `optional_sections` (default `Release notes`, matched ignoring case; only top-level nav sections, not nested groups) are moved into the last section (`other_pages`, "Optional"), in nav order and ahead of the pages outside nav, and the labels of those that have a nav title start with the section name ("Release notes: Release notes index"). A nav group with the same name as `other_pages` also moves to the end. With `other_pages: ''` or `sections` set by hand, nothing moves.
+- **Section files for a big llms.txt.** Agents and checkers truncate llms.txt past about 50,000 characters (AFDocs warns over 50,000 and fails over 100,000). When `llms.txt` is longer than `max_size` (default 50,000), its largest `## ` sections move, biggest first, to files of their own next to it (`llms-use.txt` for "Use") until it fits. Each moved section keeps its heading in `llms.txt`, with one entry that links to its file: `- [Use: all 158 pages](<base>/llms-use.txt): the full list of Use pages.` A section file has the `llms.txt` title with the section name added, the same summary line, a link back to `llms.txt`, then the section as it was. A section only moves if that makes `llms.txt` smaller. Names never clash with `llms.txt` or `llms-full.txt` (a second "Use" becomes `llms-use-2.txt`). If `llms.txt` is still too long when nothing more can move, or a section file is itself over `max_size`, the build logs a warning; split that nav section to fix it. Section files sit in `site_dir`, so a `--dirty` build after raising `max_size` can leave an old one behind. `max_size: 0` turns it off.
 - **Alternate link.** Each HTML page has `<link rel="alternate" type="text/markdown" href="...">` in its `<head>`, and its hidden hint names the markdown URL.
 
 ## Empty summary
@@ -81,6 +82,7 @@ WARNING - site_description is the summary line of llms.txt; describe the product
     html_md: true            # also write each markdown page as <page>.html.md
     descriptions: true       # add a one-line description to each llms.txt entry
     optional_sections: [Release notes]  # nav sections moved under the other_pages section; [] keeps them
+    max_size: 50000          # longest llms.txt before its largest sections move to llms-<section>.txt; 0 never
 ```
 
 ## Check a site
@@ -104,7 +106,7 @@ ruff check . && ruff format --check . && mypy && pytest
 ## Release
 
 1. Set the new `version` in `pyproject.toml` and merge it to `main`.
-2. Tag that commit and push the tag: `git tag -a v0.4.1 -m v0.4.1 && git push origin v0.4.1`.
+2. Tag that commit and push the tag: `git tag -a v0.5.0 -m v0.5.0 && git push origin v0.5.0`.
 
 The Release workflow builds the package, checks that the tag matches the version, publishes it to TestPyPI and then, once a maintainer approves the `pypi` environment, to PyPI. Both use [trusted publishing](https://docs.pypi.org/trusted-publishers/), so the repo stores no PyPI tokens. Running the workflow by hand publishes to TestPyPI only.
 

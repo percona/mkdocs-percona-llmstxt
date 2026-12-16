@@ -644,3 +644,96 @@ def test_warns_when_site_description_is_missing(tmp_path: Path, caplog: pytest.L
 def test_no_warning_for_real_description(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     run_build(make_site(tmp_path))
     assert "site_description" not in caplog.text
+
+
+# --- splitting a big llms.txt ------------------------------------------------
+
+
+def big_site(tmp_path: Path, percona: str, group: str = "Guide", **kwargs: str) -> Path:
+    """make_site with 12 more pages, each with a long description, in the ``group`` nav section."""
+    config_file = make_site(tmp_path, percona=percona, **kwargs)
+    docs = tmp_path / "docs"
+    nav = ""
+    for i in range(12):
+        body = f"# Step {i}\n\nStep {i} explains {'one more thing ' * 8}.\n"
+        (docs / f"step{i}.md").write_text(body, encoding="utf-8")
+        nav += f"      - Step {i}: step{i}.md\n"
+    text = read(config_file).replace("  - Guide:\n", f"  - {group}:\n{nav}")
+    config_file.write_text(text, encoding="utf-8")
+    return config_file
+
+
+def test_small_llms_txt_is_not_split(tmp_path: Path) -> None:
+    site = run_build(big_site(tmp_path, "  - percona-llmstxt\n"))
+    assert sorted(p.name for p in site.glob("llms*.txt")) == ["llms.txt"]
+
+
+def test_big_llms_txt_moves_its_largest_section_to_a_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    config_file = big_site(tmp_path, "  - percona-llmstxt:\n      max_size: 1000\n")
+    with caplog.at_level("INFO", logger="mkdocs.plugins.percona_llmstxt.plugin"):
+        site = run_build(config_file)
+    index = read(site / "llms.txt")
+    assert sorted(p.name for p in site.glob("llms*.txt")) == ["llms-guide.txt", "llms.txt"]
+    assert len(index) <= 1000
+    assert f"## Guide\n\n- [Guide: all 13 pages]({SITE_URL}llms-guide.txt): the full list of Guide pages" in index
+    assert "- [Home](" in index  # the small sections stay
+    guide = read(site / "llms-guide.txt")
+    assert guide.startswith("# Product - Guide\n\n> Product is a database.\n\n")
+    assert f"see [llms.txt]({SITE_URL}llms.txt)" in guide
+    assert f"- [Step 0]({SITE_URL}step0.md): Step 0 explains" in guide
+    assert "moved llms-guide.txt" in caplog.text
+
+
+def test_split_never_overwrites_the_full_file(tmp_path: Path) -> None:
+    config_file = big_site(
+        tmp_path,
+        "  - percona-llmstxt:\n      max_size: 1000\n",
+        group="Full",
+        llmstxt="  - llmstxt:\n      sections: {}\n      full_output: llms-full.txt\n",
+    )
+    site = run_build(config_file)
+    assert read(site / "llms-full.txt").startswith("# Product\n")
+    assert f"]({SITE_URL}llms-full-2.txt): the full list of Full pages" in read(site / "llms.txt")
+    assert read(site / "llms-full-2.txt").startswith("# Product - Full\n")
+
+
+def test_warns_when_llms_txt_cannot_fit(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    run_build(big_site(tmp_path, "  - percona-llmstxt:\n      max_size: 1\n"))
+    assert "llms.txt is still" in caplog.text
+
+
+def test_warns_when_nothing_can_move(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    run_build(make_site(tmp_path, percona="  - percona-llmstxt:\n      max_size: 50\n"))  # only tiny sections
+    assert "llms.txt is still" in caplog.text
+
+
+def test_warns_when_a_section_file_is_too_big(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    run_build(big_site(tmp_path, "  - percona-llmstxt:\n      max_size: 1000\n"))  # the Guide file is ~2,500
+    assert "llms-guide.txt is" in caplog.text
+
+
+def test_section_files_link_the_version_being_deployed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(MIKE_VERSION, "3")
+    site = run_build(big_site(tmp_path, "  - percona-llmstxt:\n      max_size: 1000\n"))
+    assert f"]({SITE_URL}3/llms-guide.txt)" in read(site / "llms.txt")
+    assert f"see [llms.txt]({SITE_URL}3/llms.txt)" in read(site / "llms-guide.txt")
+
+
+def test_negative_max_size_is_refused(tmp_path: Path) -> None:
+    config: MkDocsConfig = load_config(str(make_site(tmp_path, percona="  - percona-llmstxt:\n      max_size: -1\n")))
+    with pytest.raises(PluginError, match="max_size"):
+        config.plugins["percona-llmstxt"].on_config(config)
+
+
+def test_split_can_be_turned_off(tmp_path: Path) -> None:
+    site = run_build(big_site(tmp_path, "  - percona-llmstxt:\n      max_size: 0\n"))
+    assert not list(site.glob("llms-*.txt"))
+
+
+def test_no_warning_when_the_section_file_fits(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    whole = len(read(run_build(big_site(tmp_path / "whole", "  - percona-llmstxt:\n      max_size: 0\n")) / "llms.txt"))
+    caplog.clear()
+    site = run_build(big_site(tmp_path / "split", f"  - percona-llmstxt:\n      max_size: {whole - 1}\n"))
+    assert (site / "llms-guide.txt").is_file()
+    assert "llms-guide.txt is" not in caplog.text
+    assert "llms.txt is still" not in caplog.text
