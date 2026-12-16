@@ -12,7 +12,9 @@ llms-full.txt and the markdown pages, and fills in what Percona's docs need:
 * the language of code blocks (``pygments_lang_class`` on pymdownx.highlight);
 * a link to llms.txt at the top of every markdown page and, hidden, in every
   HTML page;
-* ``data-markdown-ignore`` on the parts of the HTML that are for people only.
+* ``data-markdown-ignore`` on the parts of the HTML that are for people only;
+* section files (``llms-<section>.txt``) for the largest sections when llms.txt
+  would be too big for agents to read whole.
 
 Anything set explicitly on the ``llmstxt`` plugin in mkdocs.yml is kept.
 
@@ -41,6 +43,7 @@ from percona_llmstxt import preprocess
 from percona_llmstxt.descriptions import drop_repeated, pick_description
 from percona_llmstxt.html import add_alternate, add_hint, mark_human_only
 from percona_llmstxt.nav import move_to_optional, pages_outside_nav, qualified_titles, sections_from_nav
+from percona_llmstxt.split import split
 
 LLMSTXT = "llmstxt"
 HIGHLIGHT = "pymdownx.highlight"
@@ -76,6 +79,12 @@ class PerconaLlmsTxtConfig(Config):  # type: ignore[no-untyped-call]  # MkDocs: 
 
     html_md = opts.Type(bool, default=True)
     """Also serve each markdown page at its HTML URL plus ``.md`` (``install.html.md``)."""
+
+    max_size = opts.Type(int, default=50_000)
+    """Largest llms.txt, in characters, before its biggest sections move to files of their own; 0 never moves them.
+
+    50,000 is where AFDocs starts to warn; agents commonly truncate around there.
+    """
 
 
 def base_url(site_url: str, version: str | None) -> str:
@@ -160,6 +169,7 @@ class PerconaLlmsTxtPlugin(BasePlugin[PerconaLlmsTxtConfig]):  # type: ignore[no
     def __init__(self) -> None:
         self.active = False
         self.index_url = ""
+        self.base_url = ""
         self.md_pages: list[str] = []
         self.md_urls: dict[str, str] = {}
         self.llms_titles: dict[str, str] = {}
@@ -180,6 +190,8 @@ class PerconaLlmsTxtPlugin(BasePlugin[PerconaLlmsTxtConfig]):  # type: ignore[no
                 config.site_url = ""  # llmstxt stops the build when site_url is None
             return config
 
+        if self.config.max_size < 0:
+            raise PluginError("percona-llmstxt: max_size is a number of characters, or 0 to never split llms.txt")
         if (config.site_description or "").strip().lower() in GENERIC_DESCRIPTIONS:
             log.warning("site_description is the summary line of llms.txt; describe the product in one sentence")
         enable_lang_class(config)
@@ -192,7 +204,8 @@ class PerconaLlmsTxtPlugin(BasePlugin[PerconaLlmsTxtConfig]):  # type: ignore[no
             settings.preprocess = preprocess.__file__
             settings.autoclean = False  # preprocess() runs it after labelling the tabs
 
-        self.index_url = settings.base_url.rstrip("/") + "/llms.txt"
+        self.base_url = settings.base_url.rstrip("/") + "/"
+        self.index_url = self.base_url + "llms.txt"
         return config
 
     @event_priority(50)  # before the llmstxt plugin reads the sections
@@ -252,8 +265,34 @@ class PerconaLlmsTxtPlugin(BasePlugin[PerconaLlmsTxtConfig]):  # type: ignore[no
                 if self.config.html_md:
                     (site_dir / html_md_name(name)).write_text(text, encoding="utf-8")
         self.retitle(site_dir / "llms.txt", qualify=True)
-        if full_output := llmstxt_full_output(config):
+        full_output = llmstxt_full_output(config)
+        if full_output:
             self.retitle(site_dir / full_output, qualify=False)
+        taken = frozenset({"llms-full.txt", *([full_output] if full_output else [])})  # never overwrite these
+        self.split_sections(site_dir, taken)
+
+    def split_sections(self, site_dir: Path, taken: frozenset[str]) -> None:
+        """Move the largest sections of llms.txt to files of their own when it is over ``max_size``."""
+        path = site_dir / "llms.txt"
+        if not path.is_file():
+            return
+        text = path.read_text(encoding="utf-8")
+        max_size = self.config.max_size
+        result = split(text, self.base_url, max_size, taken)
+        if result.files:
+            for name, content in result.files.items():
+                (site_dir / name).write_text(content, encoding="utf-8")
+                if len(content) > max_size:
+                    log.warning("%s is %d characters, over max_size; split that nav section", name, len(content))
+            path.write_text(result.index, encoding="utf-8")
+            log.info(
+                "llms.txt was %d characters; moved %s to their own files, leaving %d",
+                len(text),
+                ", ".join(result.files),
+                len(result.index),
+            )
+        if max_size and len(result.index) > max_size:
+            log.warning("llms.txt is still %d characters after moving every section it could", len(result.index))
 
     def retitle(self, path: Path, *, qualify: bool) -> None:
         """Put the version in the first line of an llms file and, for llms.txt, qualify the labels."""
